@@ -60,6 +60,67 @@ function scheduleWindow(strategy: PythonStrategy): string {
   return `From ${start}, no stop time`
 }
 
+// Built once. The page clock ticks every second, and a formatter made inside
+// the tick would be thrown away each time.
+const istDateKeyFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+const istTimeFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+const istDateTimeFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+const istDayMonthFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: 'short',
+})
+
+/** Calendar date in IST as YYYY-MM-DD, so Today and Tomorrow do not follow the browser zone. */
+function istDateKey(when: Date): string {
+  return istDateKeyFormat.format(when)
+}
+
+function formatIstTime(timeStr: string | null): string {
+  if (!timeStr) return '-'
+  return istDateTimeFormat.format(new Date(timeStr))
+}
+
+/** A scheduled moment as a trader reads it: today, tomorrow, or a date, always in IST. */
+function formatIstMoment(iso: string, now: Date): string {
+  const when = new Date(iso)
+  const time = istTimeFormat.format(when)
+  const day = istDateKey(when)
+  const today = istDateKey(now)
+  if (day === today) return `today, ${time}`
+  const [year, month, date] = today.split('-').map(Number)
+  const tomorrow = istDateKey(new Date(Date.UTC(year, month - 1, date + 1, 12)))
+  if (day === tomorrow) return `tomorrow, ${time}`
+  return `${istDayMonthFormat.format(when)}, ${time}`
+}
+
+function formatNextScheduled(strategy: PythonStrategy, now: Date): string {
+  if (strategy.next_run_action === 'continuous') return 'Runs continuously'
+  if (!strategy.next_run_at) {
+    if (strategy.manually_stopped || strategy.status === 'manually_stopped') {
+      return 'After you press Start'
+    }
+    return '-'
+  }
+  const when = formatIstMoment(strategy.next_run_at, now)
+  return strategy.next_run_action === 'stop' ? `Stops ${when}` : `Starts ${when}`
+}
+
 export default function PythonStrategyIndex() {
   const navigate = useNavigate()
   const [strategies, setStrategies] = useState<PythonStrategy[]>([])
@@ -238,16 +299,6 @@ export default function PythonStrategyIndex() {
     return days
       .map((d) => SCHEDULE_DAYS.find((sd) => sd.value === d)?.label.slice(0, 3) || d)
       .join(', ')
-  }
-
-  const formatTime = (timeStr: string | null) => {
-    if (!timeStr) return '-'
-    return new Date(timeStr).toLocaleString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
   }
 
   // Stats
@@ -481,15 +532,17 @@ export default function PythonStrategyIndex() {
                   </Alert>
                 )}
 
-                {/* Timestamps */}
+                {/* Last run and the next time the schedule will act */}
                 <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground mt-auto">
                   <div>
-                    <span className="block">Last Started</span>
-                    <span>{formatTime(strategy.last_started)}</span>
+                    <span className="block">
+                      {strategy.status === 'running' ? 'Running since' : 'Last run'}
+                    </span>
+                    <span>{formatIstTime(strategy.last_started)}</span>
                   </div>
                   <div>
-                    <span className="block">Last Stopped</span>
-                    <span>{formatTime(strategy.last_stopped)}</span>
+                    <span className="block">Next scheduled</span>
+                    <span>{formatNextScheduled(strategy, currentTime)}</span>
                   </div>
                 </div>
 

@@ -10,6 +10,10 @@ export interface PythonStrategy {
   process_id: number | null
   last_started: string | null
   last_stopped: string | null
+  /** Next time the schedule will start or stop this strategy, in IST. */
+  next_run_at?: string | null
+  /** What happens at next_run_at. continuous means a running strategy with no stop time. */
+  next_run_action?: 'start' | 'stop' | 'continuous' | null
   error_message: string | null
   is_scheduled: boolean
   manually_stopped?: boolean

@@ -825,5 +825,70 @@ def test_strategy_without_schedule_days_field(ps_module, tmp_path):
         ps_module.CONFIG_FILE = original
 
 
+def _weekday_schedule(**overrides):
+    config = {
+        "exchange": "NSE",
+        "schedule_start": "13:55",
+        "schedule_stop": "16:00",
+        "schedule_days": ["mon", "tue", "wed", "thu", "fri"],
+        "is_running": False,
+    }
+    config.update(overrides)
+    return config
+
+
+def test_next_scheduled_time_is_later_today_before_the_start(ps_module):
+    """7 Dec 2026 is a Monday and an open session. 12:06 is before 13:55."""
+    now = IST.localize(datetime(2026, 12, 7, 12, 6))
+    moment = ps_module.next_scheduled_moment(_weekday_schedule(), now)
+    assert moment["action"] == "start"
+    assert moment["at"].startswith("2026-12-07T13:55:00")
+
+
+def test_next_scheduled_time_while_running_is_todays_stop(ps_module):
+    now = IST.localize(datetime(2026, 12, 7, 12, 6))
+    moment = ps_module.next_scheduled_moment(_weekday_schedule(is_running=True), now)
+    assert moment["action"] == "stop"
+    assert moment["at"].startswith("2026-12-07T16:00:00")
+
+
+def test_next_scheduled_time_after_the_window_is_the_next_open_day(ps_module):
+    now = IST.localize(datetime(2026, 12, 7, 16, 30))
+    moment = ps_module.next_scheduled_moment(_weekday_schedule(), now)
+    assert moment["action"] == "start"
+    assert moment["at"].startswith("2026-12-08T13:55:00")
+
+
+def test_next_scheduled_time_skips_a_full_holiday(ps_module):
+    """Republic Day 2026 is a Monday. The start moves to Tuesday."""
+    now = IST.localize(datetime(2026, 1, 26, 9, 0))
+    moment = ps_module.next_scheduled_moment(
+        _weekday_schedule(schedule_start="09:15", schedule_stop="15:30"), now
+    )
+    assert moment["action"] == "start"
+    assert moment["at"].startswith("2026-01-27T09:15:00")
+
+
+def test_a_stopped_strategy_has_no_next_scheduled_time(ps_module):
+    now = IST.localize(datetime(2026, 12, 7, 12, 6))
+    moment = ps_module.next_scheduled_moment(_weekday_schedule(manually_stopped=True), now)
+    assert moment == {"at": None, "action": None}
+
+
+def test_a_running_strategy_with_no_stop_time_runs_continuously(ps_module):
+    now = IST.localize(datetime(2026, 12, 7, 12, 6))
+    moment = ps_module.next_scheduled_moment(
+        _weekday_schedule(
+            exchange="CRYPTO",
+            schedule_start="00:00",
+            schedule_stop=None,
+            schedule_days=["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+            is_running=True,
+        ),
+        now,
+    )
+    assert moment == {"at": None, "action": "continuous"}
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -2871,6 +2871,89 @@ def check_contracts():
 # =============================================================================
 
 
+_SCHEDULE_DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+# Long enough to cross a holiday week and the weekends on either side of it.
+_SCHEDULE_LOOKAHEAD_DAYS = 21
+
+
+def _clock_on(day: date, clock: str) -> datetime | None:
+    """An IST moment on ``day`` at ``HH:MM``, or None when the clock is unusable."""
+    try:
+        hour_text, minute_text = clock.split(":", 1)
+        hour, minute = int(hour_text), int(minute_text)
+    except (AttributeError, ValueError):
+        return None
+    if hour > 23 or minute > 59 or hour < 0 or minute < 0:
+        return None
+    return IST.localize(datetime.combine(day, time(hour, minute)))
+
+
+def _exchange_has_session(day: date, exchange: str) -> bool:
+    """Whether the schedule's start would be allowed to run on ``day``.
+
+    A calendar read that fails is treated as open: a blank next time sends
+    the trader looking for a holiday that may not exist.
+    """
+    if exchange in CRYPTO_EXCHANGES:
+        return True
+    try:
+        return get_effective_session_window(day, exchange) is not None
+    except Exception:
+        logger.exception("Could not read the session calendar for %s on %s", exchange, day)
+        return True
+
+
+def next_scheduled_moment(config: dict, now: datetime | None = None) -> dict[str, str | None]:
+    """The next time this schedule will start or stop the strategy.
+
+    ``at`` is an IST timestamp. ``action`` is ``start``, ``stop``,
+    ``continuous`` when a running strategy has no stop time, or None when
+    the trader has stopped it or no open day falls inside the lookahead.
+    """
+    if config.get("manually_stopped"):
+        return {"at": None, "action": None}
+
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = IST.localize(now)
+    else:
+        now = now.astimezone(IST)
+
+    days = [str(day).lower() for day in config.get("schedule_days") or _SCHEDULE_DAY_NAMES[:5]]
+    exchange = normalize_exchange(config.get("exchange"))
+    stop_clock = config.get("schedule_stop")
+    if config.get("is_running") and not stop_clock:
+        return {"at": None, "action": "continuous"}
+
+    if config.get("is_running") and stop_clock and _SCHEDULE_DAY_NAMES[now.weekday()] in days:
+        stop_at = _clock_on(now.date(), stop_clock)
+        if stop_at is not None and stop_at > now:
+            return {"at": stop_at.isoformat(), "action": "stop"}
+
+    start_clock = config.get("schedule_start") or "09:00"
+    for offset in range(_SCHEDULE_LOOKAHEAD_DAYS):
+        day = now.date() + timedelta(days=offset)
+        if _SCHEDULE_DAY_NAMES[day.weekday()] not in days:
+            continue
+        if not _exchange_has_session(day, exchange):
+            continue
+        start_at = _clock_on(day, start_clock)
+        if start_at is not None and start_at > now:
+            return {"at": start_at.isoformat(), "action": "start"}
+    return {"at": None, "action": None}
+
+
+def _public_schedule_times(config: dict) -> dict[str, str | None]:
+    """The next scheduled time for a strategy card. Never fails the list."""
+    try:
+        moment = next_scheduled_moment(config)
+    except Exception:
+        logger.exception("Could not work out the next scheduled time")
+        moment = {"at": None, "action": None}
+    return {"next_run_at": moment["at"], "next_run_action": moment["action"]}
+
+
 def get_schedule_status(config):
     """
     Determine detailed schedule status for a strategy.
@@ -3065,6 +3148,7 @@ def api_get_strategies():
                 "paused_message": config.get("paused_message"),
                 "process_id": config.get("process_id"),
                 "created_at": config.get("created_at"),
+                **_public_schedule_times(config),
             }
         )
 
@@ -3207,6 +3291,7 @@ def api_get_strategy(strategy_id):
                 "paused_message": config.get("paused_message"),
                 "process_id": config.get("process_id"),
                 "created_at": config.get("created_at"),
+                **_public_schedule_times(config),
             }
         }
     )
